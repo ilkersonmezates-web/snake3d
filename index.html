@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elmas Yılanı 3D</title>
+<style>
+  :root { --gece:#1d2350; --yazi:#f4f6ff; --vurgu:#ffd166; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { height:100%; overflow:hidden; background:var(--gece); color:var(--yazi);
+    font-family:"Trebuchet MS", Verdana, sans-serif; touch-action:none; user-select:none; }
+  canvas { display:block; }
+  header { position:fixed; top:0; left:0; right:0; display:flex; justify-content:space-between; align-items:center;
+    gap:8px; padding:calc(12px + env(safe-area-inset-top)) 16px 12px; font-size:1.05rem; }
+  header b { color:var(--vurgu); font-size:1.4rem; }
+  header button { padding:8px 10px; font-size:.95rem; }
+  button { font:inherit; font-weight:bold; border:0; border-radius:10px; cursor:pointer;
+    background:var(--vurgu); color:var(--gece); padding:10px 18px; }
+  button:focus-visible { outline:3px solid #fff; outline-offset:2px; }
+  #panel { position:fixed; inset:0; display:flex; flex-direction:column; justify-content:center; align-items:center;
+    gap:14px; text-align:center; padding:24px; background:rgba(29,35,80,.82); }
+  #panel[hidden] { display:none; }
+  h1 { font-size:2rem; }
+  #yonler { position:fixed; right:16px; bottom:calc(16px + env(safe-area-inset-bottom));
+    display:none; grid-template-columns:repeat(3,56px); grid-template-rows:repeat(2,56px); gap:6px; }
+  #yonler button { padding:0; font-size:1.3rem; opacity:.85; }
+  [data-y="yukari"] { grid-column:2; }
+  [data-y="sol"] { grid-column:1; grid-row:2; }
+  [data-y="asagi"] { grid-column:2; grid-row:2; }
+  [data-y="sag"] { grid-column:3; grid-row:2; }
+  body.sirt [data-y="yukari"], body.sirt [data-y="asagi"] { visibility:hidden; }
+  @media (pointer:coarse) { #yonler { display:grid; } }
+</style>
+</head>
+<body class="sirt">
+<header>
+  <span>Skor <b id="skor">0</b></span>
+  <span>Rekor <b id="rekor">0</b></span>
+  <button id="kameraDugme">Kuşbakışı</button>
+  <button id="duraklat">Duraklat</button>
+</header>
+
+<div id="yonler">
+  <button data-y="yukari" aria-label="Yukarı">▲</button>
+  <button data-y="sol" aria-label="Sol">◀</button>
+  <button data-y="asagi" aria-label="Aşağı">▼</button>
+  <button data-y="sag" aria-label="Sağ">▶</button>
+</div>
+
+<div id="panel">
+  <h1 id="baslik">Elmas Yılanı 3D</h1>
+  <p id="mesaj">Elmasları ye ve büyü. Duvarlara, kırmızı dikenli tuzaklara ve kendine çarpma!<br>Sırt kamerasında sola ve sağa dön: ok tuşları, A / D veya parmakla kaydır.</p>
+  <button id="basla">Oyuna başla</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+if (!window.THREE) {
+  $("mesaj").textContent = "3D kütüphanesi yüklenemedi. İnternet bağlantını kontrol edip sayfayı yenile.";
+  $("basla").hidden = true;
+  throw new Error("three.js yüklenemedi");
+}
+
+// ---- AYARLAR (buradan kolayca değiştirebilirsin) ----
+const BOYUT = 17;            // alanın kenar uzunluğu (kare sayısı)
+const ELMAS_SAYISI = 3;      // aynı anda görünen elmas
+const BASLANGIC_HIZI = 190;  // bir adımın süresi (ms), küçük = hızlı
+const EN_HIZLI = 90;
+const RENKLER = [0xff3b6b, 0x00b4ff, 0x22d17a, 0xffb000, 0xa855f7, 0xff6a00];
+const YARI = (BOYUT - 1) / 2;
+
+// ---- SAHNE ----
+const sahne = new THREE.Scene();
+sahne.background = new THREE.Color(0x1d2350);
+const kamera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
+const cizici = new THREE.WebGLRenderer({ antialias: true });
+cizici.setPixelRatio(Math.min(devicePixelRatio, 2));
+cizici.shadowMap.enabled = true;
+document.body.prepend(cizici.domElement);
+
+sahne.add(new THREE.HemisphereLight(0xffffff, 0x55608f, 0.85));
+const gunes = new THREE.DirectionalLight(0xffffff, 0.65);
+gunes.position.set(-8, 18, 9);
+gunes.castShadow = true;
+gunes.shadow.mapSize.set(1024, 1024);
+Object.assign(gunes.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13 });
+sahne.add(gunes);
+
+function kutu(g, y, d, renk, x, py, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(g, y, d), new THREE.MeshLambertMaterial({ color: renk }));
+  m.position.set(x, py, z);
+  m.receiveShadow = true;
+  sahne.add(m);
+  return m;
+}
+
+// Zemin: açık renk damalı, siyah yılan net görünsün
+for (let x = 0; x < BOYUT; x++)
+  for (let z = 0; z < BOYUT; z++)
+    kutu(1, 0.4, 1, (x + z) % 2 ? 0xcfe8e2 : 0xe4f4ef, x - YARI, -0.2, z - YARI);
+
+// Duvarlar: tek tek taş bloklar
+for (let i = -1; i <= BOYUT; i++) {
+  const k = i - YARI, u = YARI + 1;
+  const renk = i % 2 ? 0x8a6f9e : 0x9d83b3;
+  [[k, -u], [k, u]].forEach(([x, z]) => kutu(0.96, 1, 0.96, renk, x, 0.3, z).castShadow = true);
+  if (i >= 0 && i < BOYUT)
+    [[-u, k], [u, k]].forEach(([x, z]) => kutu(0.96, 1, 0.96, renk, x, 0.3, z).castShadow = true);
+}
+
+// ---- YILAN (siyah) ----
+const yilanMalzeme = new THREE.MeshPhongMaterial({ color: 0x050505, specular: 0x666666, shininess: 60 });
+const GENISLIK = 0.64;       // gövde kalınlığı
+const govdeGeo = new THREE.BoxGeometry(1, 1, 1);
+const parcalar = [];   // yeniden kullanılan gövde parçaları
+
+function kure(geo, malzeme, ebeveyn) {
+  const m = new THREE.Mesh(geo, malzeme);
+  ebeveyn.add(m);
+  return m;
+}
+
+const bas = new THREE.Group();
+const kafaKutu = kure(govdeGeo, yilanMalzeme, bas);
+kafaKutu.scale.set(0.76, 0.48, 0.8);
+kafaKutu.castShadow = true;
+const beyaz = new THREE.MeshBasicMaterial({ color: 0xffffff });
+const siyah = new THREE.MeshBasicMaterial({ color: 0x000000 });
+[-0.2, 0.2].forEach(x => {
+  kure(new THREE.SphereGeometry(0.13, 12, 10), beyaz, bas).position.set(x, 0.24, 0.18);
+  kure(new THREE.SphereGeometry(0.065, 10, 8), siyah, bas).position.set(x, 0.32, 0.25);
+});
+sahne.add(bas);
+
+// ---- TUZAKLAR ----
+const BASLANGIC_TUZAK = 4;   // oyun başındaki tuzak sayısı
+const EN_COK_TUZAK = 12;
+const plakaGeo = new THREE.BoxGeometry(0.9, 0.08, 0.9);
+const dikenGeo = new THREE.ConeGeometry(0.13, 0.55, 8);
+const plakaMalzeme = new THREE.MeshLambertMaterial({ color: 0x8b1e2d });
+const dikenMalzeme = new THREE.MeshPhongMaterial({ color: 0xff4438, shininess: 80 });
+let tuzaklar = [];
+
+function bosKareler() {
+  const bos = [];
+  for (let x = 0; x < BOYUT; x++)
+    for (let z = 0; z < BOYUT; z++)
+      if (![yilan, elmaslar, tuzaklar].some(liste => liste.some(p => p.x === x && p.z === z)))
+        bos.push({ x, z });
+  return bos;
+}
+
+function tuzakEkle() {
+  // Tuzak, yılanın başının dibinde veya hemen önünde çıkmaz
+  const k = yilan[0];
+  const uygun = bosKareler().filter(p =>
+    Math.abs(p.x - k.x) + Math.abs(p.z - k.z) > 4 && p.z !== Math.floor(BOYUT / 2));
+  if (!uygun.length) return;
+  const yer = uygun[Math.floor(Math.random() * uygun.length)];
+  const ag = new THREE.Group();
+  kure(plakaGeo, plakaMalzeme, ag).position.y = 0.04;
+  [[0, 0], [-0.27, -0.27], [0.27, -0.27], [-0.27, 0.27], [0.27, 0.27]].forEach(([x, z]) => {
+    const d = kure(dikenGeo, dikenMalzeme, ag);
+    d.position.set(x, 0.35, z);
+    d.castShadow = true;
+  });
+  ag.position.set(yer.x - YARI, 0, yer.z - YARI);
+  sahne.add(ag);
+  tuzaklar.push({ x: yer.x, z: yer.z, ag });
+}
+
+// ---- ELMASLAR ----
+const elmasGeo = new THREE.OctahedronGeometry(0.45);
+let elmaslar = [];
+
+function elmasEkle() {
+  const bos = bosKareler();
+  if (!bos.length) return;
+  const yer = bos[Math.floor(Math.random() * bos.length)];
+  const kullanilan = elmaslar.map(e => e.renk);
+  const secenek = RENKLER.filter(r => !kullanilan.includes(r));
+  const renk = secenek[Math.floor(Math.random() * secenek.length)] || RENKLER[0];
+  const ag = new THREE.Mesh(elmasGeo, new THREE.MeshPhongMaterial({
+    color: renk, emissive: renk, emissiveIntensity: 0.25, specular: 0xffffff, shininess: 120, flatShading: true
+  }));
+  ag.scale.y = 1.25;
+  ag.position.set(yer.x - YARI, 0.7, yer.z - YARI);
+  ag.castShadow = true;
+  sahne.add(ag);
+  elmaslar.push({ x: yer.x, z: yer.z, renk, ag });
+}
+
+// ---- OYUN ----
+const YON = { yukari: [0, -1], asagi: [0, 1], sol: [-1, 0], sag: [1, 0] };
+let yilan, onceki, yon, sira, skor, hiz, durum = "hazir", birikim = 0;
+
+let rekor = 0;
+try { rekor = Number(localStorage.getItem("elmasYilaniRekor")) || 0; } catch (e) {}
+$("rekor").textContent = rekor;
+
+function sifirla() {
+  kameraAci = Math.PI / 2;
+  elmaslar.forEach(e => { sahne.remove(e.ag); e.ag.material.dispose(); });
+  elmaslar = [];
+  tuzaklar.forEach(t => sahne.remove(t.ag));
+  tuzaklar = [];
+  const m = Math.floor(BOYUT / 2);
+  yilan = [0, 1, 2].map(i => ({ x: m - i, z: m }));
+  onceki = yilan.map(p => ({ ...p }));
+  yon = YON.sag; sira = []; skor = 0; hiz = BASLANGIC_HIZI; birikim = 0;
+  $("skor").textContent = 0;
+  for (let i = 0; i < ELMAS_SAYISI; i++) elmasEkle();
+  for (let i = 0; i < BASLANGIC_TUZAK; i++) tuzakEkle();
+}
+
+function yonVer(ad) {
+  if (durum !== "oyun") return;
+  const son = sira.length ? sira[sira.length - 1] : yon;
+  let yeni = YON[ad];
+  if (sirtta) {
+    if (ad === "sol") yeni = [son[1], -son[0]];
+    else if (ad === "sag") yeni = [-son[1], son[0]];
+    else return;
+  }
+  const ayni = yeni === son, ters = yeni[0] === -son[0] && yeni[1] === -son[1];
+  if (!ayni && !ters && sira.length < 3) sira.push(yeni);
+}
+
+function adim() {
+  if (sira.length) yon = sira.shift();
+  const kafa = { x: yilan[0].x + yon[0], z: yilan[0].z + yon[1] };
+  const yenen = elmaslar.findIndex(e => e.x === kafa.x && e.z === kafa.z);
+  const govde = yenen >= 0 ? yilan : yilan.slice(0, -1);
+  if (tuzaklar.some(p => p.x === kafa.x && p.z === kafa.z)) {
+    durum = "carpti";
+    carpmaZamani = 0;
+    birikim = hiz;
+    return;
+  }
+  if (kafa.x < 0 || kafa.z < 0 || kafa.x >= BOYUT || kafa.z >= BOYUT ||
+      govde.some(p => p.x === kafa.x && p.z === kafa.z)) return bitir();
+
+  onceki = yilan.map(p => ({ ...p }));
+  yilan.unshift(kafa);
+  if (yenen >= 0) {
+    onceki.push({ ...onceki[onceki.length - 1] });
+    const [e] = elmaslar.splice(yenen, 1);
+    sahne.remove(e.ag); e.ag.material.dispose();
+    skor += 10;
+    hiz = Math.max(EN_HIZLI, hiz - 4);
+    $("skor").textContent = skor;
+    elmasEkle();
+    if (skor % 30 === 0 && tuzaklar.length < EN_COK_TUZAK) tuzakEkle();
+  } else {
+    yilan.pop();
+  }
+}
+
+function panelGoster(baslik, mesaj, dugme) {
+  $("baslik").textContent = baslik;
+  $("mesaj").textContent = mesaj;
+  $("basla").textContent = dugme;
+  $("panel").hidden = false;
+  $("basla").focus();
+}
+
+function bitir() {
+  durum = "bitti";
+  birikim = hiz;
+  if (skor > rekor) {
+    rekor = skor;
+    $("rekor").textContent = rekor;
+    try { localStorage.setItem("elmasYilaniRekor", rekor); } catch (e) {}
+  }
+  panelGoster("Oyun bitti", "Skorun: " + skor + ". Bir tur daha?", "Tekrar oyna");
+}
+
+function duraklat() {
+  if (durum !== "oyun") return;
+  durum = "durdu";
+  panelGoster("Duraklatıldı", "Hazır olunca devam et.", "Devam et");
+}
+
+$("basla").onclick = () => {
+  if (durum === "bitti") sifirla();
+  durum = "oyun";
+  $("panel").hidden = true;
+  $("basla").blur();
+};
+$("duraklat").onclick = duraklat;
+document.addEventListener("visibilitychange", () => { if (document.hidden) duraklat(); });
+
+// ---- KONTROLLER ----
+const TUSLAR = { ArrowUp: "yukari", ArrowDown: "asagi", ArrowLeft: "sol", ArrowRight: "sag",
+  w: "yukari", s: "asagi", a: "sol", d: "sag" };
+addEventListener("keydown", e => {
+  const ad = TUSLAR[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (ad) { e.preventDefault(); yonVer(ad); }
+  if (e.key === "Escape" || e.key.toLowerCase() === "p") duraklat();
+});
+document.querySelectorAll("#yonler button").forEach(b =>
+  b.addEventListener("pointerdown", () => yonVer(b.dataset.y)));
+
+let dokunus = null;
+cizici.domElement.addEventListener("pointerdown", e => dokunus = { x: e.clientX, y: e.clientY });
+cizici.domElement.addEventListener("pointermove", e => {
+  if (!dokunus) return;
+  const dx = e.clientX - dokunus.x, dy = e.clientY - dokunus.y;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 30) return;
+  yonVer(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "sag" : "sol") : (dy > 0 ? "asagi" : "yukari"));
+  dokunus = { x: e.clientX, y: e.clientY };
+});
+addEventListener("pointerup", () => dokunus = null);
+
+// ---- ÇARPMA YILDIZLARI ----
+const YILDIZ_SURESI = 2000;   // yıldızların uçuşma süresi (ms)
+const yildizSekli = new THREE.Shape();
+for (let i = 0; i < 10; i++) {
+  const r = i % 2 ? 0.12 : 0.3, a = Math.PI / 2 + i * Math.PI / 5;
+  yildizSekli[i ? "lineTo" : "moveTo"](Math.cos(a) * r, Math.sin(a) * r);
+}
+const yildizGeo = new THREE.ShapeGeometry(yildizSekli);
+const yildizMalzeme = new THREE.MeshBasicMaterial({ color: 0xffd000, depthTest: false, side: THREE.DoubleSide });
+const yildizlar = [0, 1, 2, 3, 4].map(() => {
+  const y = new THREE.Mesh(yildizGeo, yildizMalzeme);
+  y.visible = false;
+  y.renderOrder = 1;   // her şeyin önünde görünsün
+  sahne.add(y);
+  return y;
+});
+let carpmaZamani = 0;
+
+function yildizlariCiz(zaman) {
+  yildizlar.forEach((y, i) => {
+    y.visible = durum === "carpti";
+    const a = zaman / 180 + i * Math.PI * 2 / yildizlar.length;
+    y.position.set(bas.position.x + Math.cos(a) * 0.85,
+      1.25 + Math.sin(zaman / 120 + i) * 0.15,
+      bas.position.z + Math.sin(a) * 0.55);
+    y.quaternion.copy(kamera.quaternion);   // yıldız hep kameraya baksın
+    y.rotateZ(zaman / 200 + i);
+  });
+}
+
+// ---- ÇİZİM ----
+function yilaniCiz(t) {
+  const ara = i => ({
+    x: onceki[i].x + (yilan[i].x - onceki[i].x) * t,
+    z: onceki[i].z + (yilan[i].z - onceki[i].z) * t
+  });
+  // Baş ve kuyruk kayar, aradaki kareler sabit kalır: köşeler hep dik olur
+  const yol = [ara(0), ...yilan.slice(1), ara(yilan.length - 1)];
+  let n = 0;
+  for (let i = 1; i < yol.length; i++) {
+    const a = yol[i - 1], b = yol[i];
+    if (!parcalar[n]) {
+      parcalar[n] = kure(govdeGeo, yilanMalzeme, sahne);
+      parcalar[n].castShadow = true;
+    }
+    const m = parcalar[n++];
+    m.visible = true;
+    m.scale.set(Math.abs(a.x - b.x) + GENISLIK, 0.4, Math.abs(a.z - b.z) + GENISLIK);
+    m.position.set((a.x + b.x) / 2 - YARI, 0.21, (a.z + b.z) / 2 - YARI);
+  }
+  for (; n < parcalar.length; n++) parcalar[n].visible = false;
+  bas.position.set(yol[0].x - YARI, 0.26, yol[0].z - YARI);
+  bas.rotation.y = Math.atan2(yon[0], yon[1]);
+}
+
+// ---- KAMERA ----
+let sirtta = true;          // true: yılanın sırtında, false: kuşbakışı
+let kameraAci = Math.PI / 2;
+
+function kameraGuncelle(fark) {
+  if (!sirtta) return;
+  // Dönüşlerde kamera yumuşakça yılanın yönüne çevrilir
+  const hedef = Math.atan2(yon[0], yon[1]);
+  const aciFarki = Math.atan2(Math.sin(hedef - kameraAci), Math.cos(hedef - kameraAci));
+  kameraAci += aciFarki * (1 - Math.exp(-fark / 110));
+  const ix = Math.sin(kameraAci), iz = Math.cos(kameraAci), p = bas.position;
+  kamera.position.set(p.x - ix * 2.4, 2.7, p.z - iz * 2.4);
+  kamera.lookAt(p.x + ix * 2.2, 0.2, p.z + iz * 2.2);
+}
+
+$("kameraDugme").onclick = () => {
+  sirtta = !sirtta;
+  sira = [];
+  document.body.classList.toggle("sirt", sirtta);
+  $("kameraDugme").textContent = sirtta ? "Kuşbakışı" : "Sırta bin";
+  $("kameraDugme").blur();
+  boyutlandir();
+};
+
+function boyutlandir() {
+  const g = innerWidth, y = innerHeight;
+  cizici.setSize(g, y);
+  kamera.aspect = g / y;
+  kamera.fov = sirtta ? (g < y ? 75 : 62) : 45;
+  // Dar ekranda kamera uzaklaşır, alanın tamamı görünür
+  const uzaklik = 27 * Math.max(1, 1.15 / kamera.aspect);
+  kamera.position.set(0, uzaklik * 0.83, uzaklik * 0.56);
+  kamera.lookAt(0, 0, 0.6);
+  kamera.updateProjectionMatrix();
+}
+addEventListener("resize", boyutlandir);
+
+let sonZaman = 0;
+function dongu(zaman) {
+  const fark = Math.min(zaman - sonZaman, 100);
+  sonZaman = zaman;
+  if (durum === "oyun") {
+    birikim += sirtta ? fark * 0.7 : fark;   // sırtta biraz daha yavaş
+    while (birikim >= hiz && durum === "oyun") { birikim -= hiz; adim(); }
+  } else if (durum === "carpti") {
+    carpmaZamani += fark;
+    if (carpmaZamani >= YILDIZ_SURESI) bitir();
+  }
+  yilaniCiz(Math.min(birikim / hiz, 1));
+  elmaslar.forEach((e, i) => {
+    e.ag.rotation.y = zaman / 500 + i;
+    e.ag.position.y = 0.7 + Math.sin(zaman / 300 + i) * 0.12;
+  });
+  kameraGuncelle(fark);
+  yildizlariCiz(zaman);
+  cizici.render(sahne, kamera);
+  requestAnimationFrame(dongu);
+}
+
+sifirla();
+boyutlandir();
+requestAnimationFrame(dongu);
+</script>
+</body>
+</html>
